@@ -367,10 +367,12 @@ class LsRestAPI:
             if '시장가' in 호가유형: 주문가격 = 0
             data = self._post(tr_name, 종목코드=종목코드, 주문수량=주문수량, 주문가격=주문가격, 주문구분코드=주문구분코드,
                               호가유형코드=호가유형코드, 신용거래코드='000', 대출일='', 주문조건코드=주문조건코드, 회원사번호='')
-            if out_block in data:
-                return data[out_block]['OrdNo'], data['rsp_msg']
-            else:
-                return 0, data['rsp_msg']
+            if out_block not in data:
+                rsp_cd = data.get('rsp_cd', '')
+                rsp_msg = data.get('rsp_msg', '')
+                keys = ','.join(data.keys())
+                return 0, f'rsp_cd={rsp_cd} | rsp_msg={rsp_msg} | keys={keys}'
+            return data[out_block]['OrdNo'], data.get('rsp_msg', '')
         except Exception:
             return 0, format_exc()
 

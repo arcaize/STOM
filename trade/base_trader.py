@@ -86,6 +86,7 @@ class BaseTrader:
         self.dict_bool = {
             '잔고청산': False
         }
+        self.max_buy_symbols_log_time = now()
 
         if self.market_gubun < 6:
             self.dict_order = {
@@ -345,6 +346,7 @@ class BaseTrader:
         잔고없음 = 종목코드 not in self.dict_jg
         매수주문중 = 종목코드 in self.dict_order['매수']
         매도주문중 = 종목코드 in self.dict_order['매도']
+        보유및매수주문종목수 = len(set(self.dict_jg) | set(self.dict_order['매수']))
 
         원주문번호 = ''
         주문취소 = False
@@ -364,7 +366,17 @@ class BaseTrader:
                 주문취소 = True
             elif self.dict_set['매수금지손절횟수'] and self.dict_set['매수금지손절횟수값'] <= 손절횟수:
                 주문취소 = True
-            elif 잔고없음 and len(self.dict_jg) >= self.dict_set['최대매수종목수']:
+            elif 잔고없음 and 보유및매수주문종목수 >= self.dict_set['최대매수종목수']:
+                if 현재시간 >= self.max_buy_symbols_log_time:
+                    보유종목 = ','.join(self.dict_jg.keys())
+                    매수주문종목 = ','.join(self.dict_order['매수'].keys())
+                    self.windowQ.put((
+                        UI_NUM['기본로그'],
+                        f"주문 관리 시스템 알림 - [매수취소] 최대매수종목수 제한 | "
+                        f"max={self.dict_set['최대매수종목수']} | 보유={len(self.dict_jg)}({보유종목}) | "
+                        f"매수주문중={len(self.dict_order['매수'])}({매수주문종목}) | 요청={종목명}"
+                    ))
+                    self.max_buy_symbols_log_time = timedelta_sec(5)
                 주문취소 = True
             elif self.dict_set['매수금지간격'] and 현재시간 < self.dict_info[종목코드]['최종거래시간']:
                 주문취소 = True
