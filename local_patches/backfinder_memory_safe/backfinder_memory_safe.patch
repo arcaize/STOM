@@ -1,0 +1,153 @@
+﻿diff --git a/backtest/backfinder.py b/backtest/backfinder.py
+index 2f666a0..f2761c4 100644
+--- a/backtest/backfinder.py
++++ b/backtest/backfinder.py
+@@ -9,6 +9,12 @@ from utility.static_method.static_datetime import now, str_ymdhms
+ from utility.settings.setting_base import DB_STRATEGY, DB_BACKTEST, UI_NUM
+ 
+ 
++BF_CHUNK_ROWS = 1000
++BF_PROGRESS_ROWS = 500
++BF_SQL_CHUNKSIZE = 2000
++BF_PATCH_SENTINEL = 'CODEX_BACKFINDER_SAFE_CHUNK_V1'
++
++
+ class BackFinder:
+     """백파인더를 실행하는 클래스입니다.
+     전략의 tickcols와 tickdata를 검증합니다."""
+@@ -71,34 +77,50 @@ class BackFinder:
+         bc = 0
+         index = 0
+         complete = False
+-        dict_back = {}
++        chunk_count = 0
++        back_chunk = {}
++        save_time = str_ymdhms()
++        final_table = f"{self.market_info['전략구분']}_bf_{self.buystg_name}_{save_time}"
++        partial_table = f'{final_table}__partial'
++        con = sqlite3.connect(DB_BACKTEST)
+         while True:
+             data = self.tq.get()
+             if data[0] == '백파결과':
+                 _, data1, data2 = data
+-                self.wq.put((UI_NUM['백테스트'], data2))
+-                dict_back[index] = dict(zip(data1, data2))
++                back_chunk[index] = dict(zip(data1, data2))
+                 index += 1
++                if len(back_chunk) >= BF_CHUNK_ROWS:
++                    chunk_count += self._save_back_chunk(con, partial_table, back_chunk)
++                if index % BF_PROGRESS_ROWS == 0:
++                    self._log_progress(index, chunk_count, bc, partial_table)
+ 
+             elif data == '백테완료':
+                 bc += 1
++                self._log_progress(index, chunk_count, bc, partial_table)
+                 if bc == self.back_count:
+                     complete = True
+ 
+             elif data == '백테중지':
++                chunk_count += self._save_back_chunk(con, partial_table, back_chunk)
++                con.close()
+                 self._sys_exit(True)
+ 
+             if complete and self.tq.empty():
+                 break
+ 
+-        if dict_back:
+-            save_time = str_ymdhms()
+-            con = sqlite3.connect(DB_BACKTEST)
+-            df = pd.DataFrame.from_dict(dict_back, orient='index')
+-            df.to_sql(f"{self.market_info['전략구분']}_bf_{self.buystg_name}_{save_time}", con, if_exists='append', chunksize=2000)
++        if index:
++            chunk_count += self._save_back_chunk(con, partial_table, back_chunk)
++            con.execute(
++                f'ALTER TABLE {self._quote_table(partial_table)} RENAME TO {self._quote_table(final_table)}'
++            )
++            con.commit()
+             con.close()
+-            self.wq.put((UI_NUM['백테스트'], f'{self.backname} 결과값 저장 완료'))
++            self.wq.put((
++                UI_NUM['백테스트'],
++                f'{self.backname} 결과값 저장 완료 rows={index:,} chunks={chunk_count} table={final_table}'
++            ))
+         else:
++            con.close()
+             self.wq.put((UI_NUM['백테스트'], '조건을 만족하는 종목이 없어 결과를 표시할 수 없습니다.'))
+ 
+         self.sq.put(f'{self.backname}를 완료하였습니다.')
+@@ -106,6 +128,30 @@ class BackFinder:
+         if self.dict_set['스톰라이브']: self.lq.put(self.backname)
+         self._sys_exit(False)
+ 
++    @staticmethod
++    def _quote_table(table_name):
++        """SQLite table identifier quoting. CODEX_BACKFINDER_SAFE_CHUNK_V1"""
++        return '"' + table_name.replace('"', '""') + '"'
++
++    @staticmethod
++    def _save_back_chunk(con, table_name, back_chunk):
++        """현재 chunk를 저장하고 메모리 버퍼를 비웁니다. CODEX_BACKFINDER_SAFE_CHUNK_V1"""
++        if not back_chunk:
++            return 0
++        df = pd.DataFrame.from_dict(back_chunk, orient='index')
++        df.to_sql(table_name, con, if_exists='append', chunksize=BF_SQL_CHUNKSIZE)
++        con.commit()
++        back_chunk.clear()
++        return 1
++
++    def _log_progress(self, rows, chunks, workers_done, partial_table):
++        """백파인더 진행상태만 요약 출력합니다. CODEX_BACKFINDER_SAFE_CHUNK_V1"""
++        self.wq.put((
++            UI_NUM['백테스트'],
++            f'{self.backname} 진행 rows={rows:,} chunks={chunks} '
++            f'workers={workers_done}/{self.back_count} elapsed={now() - self.start_time} partial={partial_table}'
++        ))
++
+     def _sys_exit(self, cancel):
+         """시스템을 종료합니다."""
+         if cancel:
+diff --git a/ui/update_widget/update_textedit.py b/ui/update_widget/update_textedit.py
+index 4787aff..397d318 100644
+--- a/ui/update_widget/update_textedit.py
++++ b/ui/update_widget/update_textedit.py
+@@ -14,6 +14,10 @@ from ui.create_widget.set_style import color_fg_rt, color_fg_dk, color_fg_bt, co
+ from ui.event_click.button_clicked_database import dbbutton_clicked_08, dbbutton_clicked_09
+ 
+ 
++BF_MAX_UI_TEXT_CHARS = 4000
++BF_PATCH_SENTINEL = 'CODEX_BACKFINDER_SAFE_CHUNK_V1'
++
++
+ class UpdateTextedit:
+     """텍스트 에디터 업데이트 클래스입니다.
+     로그 텍스트 에디터를 업데이트하고 데이터베이스 관리를 수행합니다."""
+@@ -71,6 +75,8 @@ class UpdateTextedit:
+                 text = f'<font color=#ffffa0>{text}</font>'
+ 
+             text = f'[{time_}] {text}' if '</font>' not in text else f'<font color=white>[{time_}]</font> {text}'
++            if gubun == UI_NUM['백테스트']:
++                text = self._summarize_backtest_text(text)
+ 
+             if gubun == UI_NUM['기본로그'] or (gubun == UI_NUM['DB관리'] and 'DB업데이트완료' not in text):
+                 self.ui.log.info(re.sub('(<([^>]+)>)', '', text))
+@@ -294,6 +300,20 @@ class UpdateTextedit:
+                 import os
+                 os.system('shutdown /s /t 300')
+ 
++    @staticmethod
++    def _summarize_backtest_text(text):
++        """백테스트 초대형 로그를 UI/파일 로그 안전 길이로 줄입니다. CODEX_BACKFINDER_SAFE_CHUNK_V1"""
++        if len(text) <= BF_MAX_UI_TEXT_CHARS:
++            return text
++
++        plain_text = re.sub('(<([^>]+)>)', '', text).replace('\r', ' ').replace('\n', ' ')
++        suffix = (
++            f' ... [CODEX_BACKFINDER_SAFE_CHUNK_V1 truncated backtest log '
++            f'chars={len(plain_text):,} limit={BF_MAX_UI_TEXT_CHARS:,}]'
++        )
++        preview_len = max(0, BF_MAX_UI_TEXT_CHARS - len(suffix))
++        return f'{plain_text[:preview_len]}{suffix}'
++
+ 
+ def _auto_learn_running(ui, gubun):
+     """분석시스템 자동학습을 실행합니다."""

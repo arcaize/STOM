@@ -14,6 +14,10 @@ from ui.create_widget.set_style import color_fg_rt, color_fg_dk, color_fg_bt, co
 from ui.event_click.button_clicked_database import dbbutton_clicked_08, dbbutton_clicked_09
 
 
+BF_MAX_UI_TEXT_CHARS = 4000
+BF_PATCH_SENTINEL = 'CODEX_BACKFINDER_SAFE_CHUNK_V1'
+
+
 class UpdateTextedit:
     """텍스트 에디터 업데이트 클래스입니다.
     로그 텍스트 에디터를 업데이트하고 데이터베이스 관리를 수행합니다."""
@@ -71,6 +75,8 @@ class UpdateTextedit:
                 text = f'<font color=#ffffa0>{text}</font>'
 
             text = f'[{time_}] {text}' if '</font>' not in text else f'<font color=white>[{time_}]</font> {text}'
+            if gubun == UI_NUM['백테스트']:
+                text = self._summarize_backtest_text(text)
 
             if gubun == UI_NUM['기본로그'] or (gubun == UI_NUM['DB관리'] and 'DB업데이트완료' not in text):
                 self.ui.log.info(re.sub('(<([^>]+)>)', '', text))
@@ -293,6 +299,20 @@ class UpdateTextedit:
             ):
                 import os
                 os.system('shutdown /s /t 300')
+
+    @staticmethod
+    def _summarize_backtest_text(text):
+        """백테스트 초대형 로그를 UI/파일 로그 안전 길이로 줄입니다. CODEX_BACKFINDER_SAFE_CHUNK_V1"""
+        if len(text) <= BF_MAX_UI_TEXT_CHARS:
+            return text
+
+        plain_text = re.sub('(<([^>]+)>)', '', text).replace('\r', ' ').replace('\n', ' ')
+        suffix = (
+            f' ... [CODEX_BACKFINDER_SAFE_CHUNK_V1 truncated backtest log '
+            f'chars={len(plain_text):,} limit={BF_MAX_UI_TEXT_CHARS:,}]'
+        )
+        preview_len = max(0, BF_MAX_UI_TEXT_CHARS - len(suffix))
+        return f'{plain_text[:preview_len]}{suffix}'
 
 
 def _auto_learn_running(ui, gubun):
